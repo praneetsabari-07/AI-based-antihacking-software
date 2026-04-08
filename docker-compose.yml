@@ -1,0 +1,122 @@
+version: '3.8'
+
+services:
+  # Ryu SDN Controller with Zenith Security
+  ryu-controller:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zenith-ryu-controller
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - RYU_LOG_LEVEL=INFO
+      - PYTHONUNBUFFERED=1
+    ports:
+      - "6633:6633"  # OpenFlow protocol
+      - "8080:8080"  # Ryu web server
+    volumes:
+      - ./ryu_controller.py:/app/ryu_controller.py
+      - ./threshold_config.yaml:/app/threshold_config.yaml
+      - ./logs:/app/logs
+      - ./captured_packets:/app/captured_packets
+    networks:
+      - zenith-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+  
+  # Prometheus for metrics collection
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: zenith-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - zenith-network
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+  
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: zenith-grafana
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_USER=admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources
+    ports:
+      - "3000:3000"
+    networks:
+      - zenith-network
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+  
+  # ELK Stack for Logging (Elasticsearch + Logstash + Kibana)
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.0.0
+    container_name: zenith-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+    networks:
+      - zenith-network
+    restart: unless-stopped
+  
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.0.0
+    container_name: zenith-kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    networks:
+      - zenith-network
+    depends_on:
+      - elasticsearch
+    restart: unless-stopped
+  
+  # Mininet for testing (runs separately from main stack)
+  mininet:
+    image: mininet/mininet:latest
+    container_name: zenith-mininet
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./mininet_test.py:/mininet_test.py
+      - ./captured_packets:/packets
+    networks:
+      - zenith-network
+    stdin_open: true
+    tty: true
+    restart: "no"
+
+networks:
+  zenith-network:
+    driver: bridge
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  elasticsearch_data:
